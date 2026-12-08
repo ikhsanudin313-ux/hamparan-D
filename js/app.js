@@ -33,6 +33,7 @@ const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', '
 const WARNA = ['#1B5E20', '#2E7D32', '#4CAF50', '#81C784', '#F9A825', '#FFB74D', '#8D6E63', '#90A4AE', '#DC2626', '#6D4C41'];
 
 const S = {
+  lebih: {},
   token: null, user: null, page: 'dashboard', editId: null, editKasId: null, editPnbId: null, editPinId: null, pinJenis: 'Pinjam', editTabId: null, tabJenis: 'Setor', kasJenis: 'Pemasukan',
   data: { petani: [], harga: [], panen: [], kas: [], tabungan: [], penabung: [], pinjaman: [], upah: [], pengaturan: {}, kategoriKas: {}, users: [], log: [] },
   logoBaru: null, ttdBaru: {}, charts: {}, busy: 0, terakhirSinkron: 0, slipAktif: [], tmpSeq: 0
@@ -167,8 +168,9 @@ function init() {
   const st = document.createElement('style'); st.id = 'slipCss'; st.textContent = SLIP_CSS; document.head.appendChild(st);
   pasangEvent();
   let tk = null;
-  try { tk = sessionStorage.getItem('hd_token'); } catch (e) { /* abaikan */ }
+  try { tk = localStorage.getItem('hd_token') || sessionStorage.getItem('hd_token'); } catch (e) { /* abaikan */ }
   if (tk) { S.token = tk; muatBootstrap(); } else tampilLogin();
+  setTimeout(() => muatPustaka(URL_CHART).catch(() => {}), 300);
 }
 
 function terapkanTema(t) {
@@ -183,9 +185,12 @@ function tampilLogin(pesan) {
   $('#splash').hidden = true; $('#appShell').hidden = true; $('#loginScreen').hidden = false;
   const m = $('#loginMsg'); m.hidden = !pesan; m.textContent = pesan || '';
   $('#loginPin').value = '';
+  const isiUser = l => { const sel = $('#loginUser'), pilih = sel.value; sel.innerHTML = l.map(u => '<option value="' + esc(u.ID) + '">' + esc(u.Nama) + ' — ' + esc(u.Peran) + '</option>').join(''); if (pilih) sel.value = pilih; };
+  try { const l = JSON.parse(localStorage.getItem('hd_users') || 'null'); if (l && l.length) isiUser(l); } catch (e) { /* abaikan */ }
   gas('login.users').then(res => {
     const sel = $('#loginUser');
     if (res && res.success && res.data.length) {
+      try { localStorage.setItem('hd_users', JSON.stringify(res.data)); } catch (e) { /* abaikan */ }
       sel.innerHTML = res.data.map(u => '<option value="' + esc(u.ID) + '">' + esc(u.Nama) + ' — ' + esc(u.Peran) + '</option>').join('');
     } else {
       sel.innerHTML = '<option value="">(tidak tersedia)</option>';
@@ -197,24 +202,52 @@ function tampilLogin(pesan) {
 
 function sesiBerakhir(pesan) {
   S.token = null; S.user = null;
-  try { sessionStorage.removeItem('hd_token'); } catch (e) { /* abaikan */ }
+  try { localStorage.removeItem('hd_token'); sessionStorage.removeItem('hd_token'); localStorage.removeItem(CACHE_DATA); } catch (e) { /* abaikan */ }
   tampilLogin(pesan || 'Sesi berakhir. Silakan masuk kembali.');
 }
 
+/* ---------- Data tersimpan di perangkat: aplikasi tampil seketika, lalu diperbarui di latar belakang ---------- */
+const CACHE_DATA = 'hd_data_v1';
+function simpanCacheData(d) {
+  try { localStorage.setItem(CACHE_DATA, JSON.stringify({ t: Date.now(), d })); }
+  catch (e) { try { localStorage.removeItem(CACHE_DATA); } catch (x) { /* penuh: abaikan */ } }
+}
+function bacaCacheData() {
+  try { const o = JSON.parse(localStorage.getItem(CACHE_DATA) || 'null'); return o && o.d && o.d.user ? o : null; } catch (e) { return null; }
+}
+const adaPending = () => ['panen', 'kas', 'tabungan', 'pinjaman', 'upah', 'petani'].some(k => (S.data[k] || []).some(r => r._pending));
+
+function tampilkanApp(d) {
+  terapkanData(d);
+  $('#splash').hidden = true; $('#loginScreen').hidden = true; $('#appShell').hidden = false;
+  pasangIdentitas();
+  navigateTo(S.page && NAV.find(n => n.id === S.page) ? S.page : 'dashboard');
+}
+function pasangIdentitas() {
+  bangunNavigasi();
+  $('#userName').textContent = S.user.nama; $('#userName2').textContent = S.user.nama;
+  $('#userRoleBadge').outerHTML = '<span id="userRoleBadge" class="badge-x ' + ({ Ketua: 'b-ketua', Bendahara: 'b-ben', Sekretaris: 'b-sek' }[S.user.peran]) + '">' + esc(S.user.peran) + '</span>';
+}
+
 function muatBootstrap() {
-  $('#splash').hidden = false;
+  const c = bacaCacheData();
+  if (c) { c.d._dariCache = true; tampilkanApp(c.d); $('#syncInfo').textContent = 'Memperbarui…'; busy(1); }
+  else $('#splash').hidden = false;
   gas('bootstrap', { token: S.token }).then(res => {
+    if (c) busy(-1);
     if (!res || !res.success) {
       $('#splash').hidden = true;
-      if (res && res.code === 'AUTH') sesiBerakhir(res.message); else tampilLogin('Gagal memuat data: ' + ((res && res.message) || 'tidak ada respons'));
-      return;
+      if (res && res.code === 'AUTH') return sesiBerakhir(res.message);
+      const pesan = (res && res.message) || 'tidak ada respons';
+      if (c) { $('#syncInfo').textContent = 'Data tersimpan ' + new Date(c.t).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); toast('Belum tersambung ke server, menampilkan data tersimpan. ' + pesan, 'warning'); return; }
+      return tampilLogin('Gagal memuat data: ' + pesan);
     }
+    if (!c) return tampilkanApp(res.data);
+    if (adaPending()) return;   // ada simpanan yang sedang berjalan: biarkan sinkron berikutnya
+    const peranLama = S.user && S.user.peran;
     terapkanData(res.data);
-    $('#splash').hidden = true; $('#loginScreen').hidden = true; $('#appShell').hidden = false;
-    bangunNavigasi();
-    $('#userName').textContent = S.user.nama; $('#userName2').textContent = S.user.nama;
-    $('#userRoleBadge').outerHTML = '<span id="userRoleBadge" class="badge-x ' + ({ Ketua: 'b-ketua', Bendahara: 'b-ben', Sekretaris: 'b-sek' }[S.user.peran]) + '">' + esc(S.user.peran) + '</span>';
-    navigateTo(S.page && NAV.find(n => n.id === S.page) ? S.page : 'dashboard');
+    if (S.user.peran !== peranLama) pasangIdentitas();
+    renderHalaman(S.page);
   });
 }
 
@@ -223,6 +256,7 @@ function terapkanData(d) {
   S.data.petani = d.petani; S.data.harga = d.harga; S.data.panen = d.panen; S.data.kas = d.kas; S.data.tabungan = d.tabungan || []; S.data.penabung = d.penabung || []; S.data.pinjaman = d.pinjaman || []; S.data.upah = d.upah || [];
   S.data.pengaturan = d.pengaturan; S.data.kategoriKas = d.kategoriKas; S.data.users = d.users || [];
   S.terakhirSinkron = Date.now();
+  if (!d._dariCache) simpanCacheData(d);
   terapkanLogo();
   const h = hargaTerbaru();
   $('#hargaChip').textContent = h ? rp(h.Harga) + '/kg' : '–';
@@ -232,7 +266,7 @@ function terapkanData(d) {
 /** Sinkron ulang dari server (tombol / saat tab kembali aktif). */
 async function sinkron(diam) {
   if (S.busy > 0 || !S.token) return;
-  if (S.data.panen.some(r => r._pending) || S.data.kas.some(r => r._pending) || S.data.tabungan.some(r => r._pending) || S.data.pinjaman.some(r => r._pending) || S.data.upah.some(r => r._pending) || S.data.petani.some(r => r._pending)) return;
+  if (adaPending()) return;
   try {
     const d = await api('refresh');
     terapkanData(d);
@@ -280,13 +314,16 @@ function renderHalaman(id) {
 function tabel(cols, rows, o) {
   o = o || {};
   if (!rows.length) return '<div class="empty"><i class="bi bi-inbox"></i>' + esc(o.kosong || 'Belum ada data.') + '</div>';
+  const kunci = o.kunci || cols.map(c => c.h).join('|'), batas = S.lebih[kunci] || 60, total = rows.length;
+  if (total > batas) rows = rows.slice(0, batas);
+  const lagi = total > batas ? '<div class="text-center mt-2"><button type="button" class="btn-x btn-out btn-sm" data-act="lebih" data-id="' + esc(kunci) + '"><i class="bi bi-chevron-down"></i> Tampilkan lebih banyak (' + (total - batas) + ' lagi)</button></div>' : '';
   const th = cols.map(c => '<th class="' + (c.c || '') + '">' + esc(c.h) + '</th>').join('');
   const tr = rows.map(r => {
     const cells = r.cells || r;
     return '<tr class="' + (r.cls || '') + '">' + cells.map((x, i) => '<td class="' + (cols[i].c || '') + ' ' + (cols[i].k || '') + '" data-l="' + esc(cols[i].h) + '">' + x + '</td>').join('') + '</tr>';
   }).join('');
   const foot = o.foot ? '<tfoot><tr>' + o.foot.map((x, i) => '<td class="' + (cols[i].c || '') + '" data-l="' + esc(cols[i].h) + '">' + x + '</td>').join('') + '</tr></tfoot>' : '';
-  return '<div class="tbl-wrap stack"><table class="tbl tbl-stack"><thead><tr>' + th + '</tr></thead><tbody>' + tr + '</tbody>' + foot + '</table></div>';
+  return '<div class="tbl-wrap stack"><table class="tbl tbl-stack"><thead><tr>' + th + '</tr></thead><tbody>' + tr + '</tbody>' + foot + '</table></div>' + lagi;
 }
 function isiSelect(el, opsi, pilih) {
   el.innerHTML = opsi.map(o => '<option value="' + esc(o.v) + '"' + (String(o.v) === String(pilih) ? ' selected' : '') + '>' + esc(o.l) + '</option>').join('');
@@ -307,7 +344,20 @@ function warnaGrafik() {
   const cs = getComputedStyle(document.documentElement);
   return { teks: cs.getPropertyValue('--c-text').trim() || '#1F2937', garis: cs.getPropertyValue('--c-border').trim() || '#D1E7DD', muted: cs.getPropertyValue('--c-muted').trim() || '#5B6572' };
 }
+const _pustaka = {};
+/** Muat skrip pihak ketiga sekali, hanya ketika benar-benar dipakai. */
+function muatPustaka(url) {
+  return _pustaka[url] || (_pustaka[url] = new Promise((ok, gagal) => {
+    const sc = document.createElement('script'); sc.src = url; sc.async = true;
+    sc.onload = ok; sc.onerror = () => { delete _pustaka[url]; gagal(new Error('Gagal memuat pustaka. Periksa koneksi internet.')); };
+    document.head.appendChild(sc);
+  }));
+}
+const URL_CHART = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js';
+const URL_XLSX = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+async function pakaiXLSX() { if (!window.XLSX) await muatPustaka(URL_XLSX); return window.XLSX; }
 function gambar(id, cfg) {
+  if (!window.Chart) { muatPustaka(URL_CHART).then(() => gambar(id, cfg)).catch(() => {}); return; }
   if (S.charts[id]) { S.charts[id].destroy(); delete S.charts[id]; }
   const el = document.getElementById(id);
   if (!el || !window.Chart) return;
@@ -675,8 +725,8 @@ function renderRiwayatPanen() {
 const IMPOR = { rows: [] };
 const normKey = h => String(h || '').toLowerCase().replace(/[^a-z]/g, '');
 
-function unduhTemplatPanen() {
-  if (!window.XLSX) return toast('Pustaka Excel belum termuat.', 'warning');
+async function unduhTemplatPanen() {
+  try { await pakaiXLSX(); } catch (e) { return toast(e.message, 'warning'); }
   const aktif = S.data.petani.filter(p => p.Status === 'Aktif').sort((a, b) => String(a.Kapling).localeCompare(String(b.Kapling), 'id', { numeric: true }));
   const c1 = aktif[0] || { Kapling: 'D-01', Nama: 'Contoh Petani' }, c2 = aktif[1] || c1;
   const kep = ['Tanggal', 'Kapling', 'Nama', 'Bruto (kg)', 'Sortasi (kg)', 'Netto (kg)', 'Ongkos per kg (Rp)', 'Ongkos tetap (Rp)', 'Tabungan (Rp)', 'Masjid (Rp)', 'Potongan manual (nama)', 'Potongan manual (Rp)', 'Catatan'];
@@ -773,6 +823,7 @@ function renderImporPreview() {
 async function pilihBerkasImpor(file) {
   if (!file) return;
   try {
+    await pakaiXLSX();
     const buf = await file.arrayBuffer();
     IMPOR.rows = bacaExcelPanen(buf).map(siapkanBarisImpor);
     renderImporPreview();
@@ -1459,7 +1510,8 @@ function renderLaporan() {
 }
 
 /* ---------- Ekspor Excel & PDF tabel ---------- */
-function unduhExcel(namaFile, sheets) {
+async function unduhExcel(namaFile, sheets) {
+  try { await pakaiXLSX(); } catch (e) { /* lanjut ke CSV */ }
   if (!window.XLSX) {
     toast('Pustaka Excel belum termuat. Mengunduh CSV.', 'warning');
     const csv = sheets[0].aoa.map(r => r.map(c => '"' + String(c === undefined || c === null ? '' : c).replace(/"/g, '""') + '"').join(',')).join('\n');
@@ -1865,6 +1917,7 @@ async function simpanPin(ev) {
    EVENT
    ============================================================ */
 const AKSI = {
+  lebih: k => { S.lebih[k] = (S.lebih[k] || 60) + 100; renderHalaman(S.page); },
   slip: id => { const r = S.data.panen.find(x => x.ID === id); if (r) bukaPreview([r]); },
   editUpah: id => bukaFormUpah('', id), hapusUpah, editPanen, hapusPanen, editKas: id => bukaFormKas(null, id), hapusKas, editTab: id => bukaFormTab(null, id), hapusTab, editPenabung, hapusPenabung, editPin: id => bukaFormPinjam(null, id), hapusPin, detailPin: nm => { $('#pinPeminjam').value = nm; renderPinjaman(); $('#pinRiwayat').scrollIntoView({ behavior: 'smooth' }); }, detailTab: id => { $('#tabPetani').value = id; renderTabungan(); $('#tabRiwayat').scrollIntoView({ behavior: 'smooth' }); }, bukti: lihatBukti,
   editPetani: bukaFormPetani, togglePetani, hapusPetani, editUser: bukaFormUser, resetPin: bukaFormPin, hapusHarga,
@@ -1892,7 +1945,7 @@ function pasangEvent() {
     setLoading(btn, true, 'Memeriksa…');
     gas('login', { userId: uid, pin: pin }).then(res => {
       setLoading(btn, false);
-      if (res && res.success) { S.token = res.data.token; try { sessionStorage.setItem('hd_token', S.token); } catch (e) { /* abaikan */ } muatBootstrap(); }
+      if (res && res.success) { S.token = res.data.token; try { localStorage.setItem('hd_token', S.token); } catch (e) { /* abaikan */ } muatBootstrap(); }
       else { const m = $('#loginMsg'); m.hidden = false; m.textContent = (res && res.message) || 'Login gagal.'; $('#loginPin').value = ''; }
     });
   });
