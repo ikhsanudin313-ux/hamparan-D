@@ -861,7 +861,7 @@ const SLIP_CSS = '.sheet{width:100%;height:312mm;border-collapse:collapse;table-
   + '.s-box th,.s-box td{border:1px solid #000}.s-box th{text-align:center;font-weight:bold}'
   + '.slip *{-webkit-print-color-adjust:exact;print-color-adjust:exact}.slip .hl{background:#FFF176;font-weight:bold}.slip .r{text-align:right}.slip .c{text-align:center}'
   + '.slip .tot td{font-weight:bold}.s-tgl{text-align:right;font-size:8pt;margin:6px 0 2px}'
-  + '.slip .big{font-size:10.5pt;font-weight:bold}.slip .hl-t{display:inline-block;padding:1px 6px;line-height:1.25}.slip .gb{font-size:12pt;font-weight:800}.s-terb{font-size:8pt;margin-top:3px;text-transform:capitalize;line-height:1.3}.s-terb b{text-transform:none}.s-ttd td{text-align:center;font-size:8pt}.s-ttd .gap td{height:44px;vertical-align:middle}.s-sig{max-height:40px;max-width:92%;display:block;margin:0 auto}.s-kop img{float:left;height:11mm;margin-right:2mm}.s-kop:after{content:"";display:block;clear:both}';
+  + '.slip .big{font-size:10.5pt;font-weight:bold}.slip .hl-t{display:inline-block;padding:1px 6px;line-height:1.25}.slip .gb{font-size:12pt;font-weight:800}.s-terb{font-size:8pt;margin-top:3px;text-transform:capitalize;line-height:1.3}.s-terb b{text-transform:none}.s-ttd td{text-align:center;font-size:8pt}.s-ttd .gap td{height:56px;vertical-align:middle}.s-sig{max-height:52px;max-width:96%;display:block;margin:0 auto}.s-kop img{float:left;height:11mm;margin-right:2mm}.s-kop:after{content:"";display:block;clear:both}';
 
 /** Angka -> terbilang Bahasa Indonesia (mis. 2301000 -> "dua juta tiga ratus satu ribu rupiah"). */
 function terbilang(n) {
@@ -1309,7 +1309,16 @@ function olahTtd(file) {
             d[i] = (d[i] >> 5) << 5; d[i + 1] = (d[i + 1] >> 5) << 5; d[i + 2] = (d[i + 2] >> 5) << 5; d[i + 3] = Math.min(d[i + 3], a);
           }
           x.putImageData(id, 0, 0);
-          return c.toDataURL('image/png');
+          // potong otomatis area kosong di sekeliling tanda tangan agar goresan terlihat lebih besar
+          let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+          for (let yy = 0; yy < c.height; yy++) for (let xx = 0; xx < c.width; xx++) {
+            if (d[(yy * c.width + xx) * 4 + 3] > 0) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+          }
+          if (x1 < 0) return c.toDataURL('image/png');
+          const pad = 3, w = Math.min(c.width, x1 - x0 + 1 + pad * 2), h = Math.min(c.height, y1 - y0 + 1 + pad * 2);
+          const hasil = document.createElement('canvas'); hasil.width = w; hasil.height = h;
+          hasil.getContext('2d').drawImage(c, Math.max(0, x0 - pad), Math.max(0, y0 - pad), w, h, 0, 0, w, h);
+          return hasil.toDataURL('image/png');
         };
         let r = coba(320);
         if (r.length > 35000) r = coba(240);
